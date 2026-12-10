@@ -1,0 +1,12 @@
+# versions used to build model set r2 (CPU torch is enough)
+torch==2.15.0
+diffusers==0.43.0
+transformers==5.27.0
+accelerate==1.16.0
+huggingface_hub==2.6.0
+safetensors==0.8.0
+onnx==1.23.2
+onnxruntime==1.32.0
+onnxconverter-common==1.16.0
+numpy==2.5.5
+pillow==13.0.0

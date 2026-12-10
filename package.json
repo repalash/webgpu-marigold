@@ -1,0 +1,22 @@
+{
+  "name": "webgpu-marigold",
+  "version": "0.1.0",
+  "description": "Marigold v1.1 (photo to normals, depth, albedo, roughness, metallic) in the browser with onnxruntime-web on WebGPU",
+  "type": "module",
+  "main": "dist/marigold-webgpu.js",
+  "types": "dist/marigold-webgpu.d.ts",
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "upload": "npm run build && python3 scripts/upload_lib.py"
+  },
+  "peerDependencies": {
+    "onnxruntime-web": ">=1.31.1"
+  },
+  "devDependencies": {
+    "onnxruntime-web": "1.31.1",
+    "typescript": "^5.9.3"
+  },
+  "repository": {"type": "git", "url": "git+https://github.com/repalash/webgpu-marigold.git"},
+  "license": "Apache-2.0"
+}

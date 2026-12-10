@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marigold WebGPU bench</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f7f8,#0d1418);--ink:light-dark(#0d1418,#e6eef1);--mut:light-dark(#4b5e66,#93a8b0);--line:light-dark(#d3dee2,#24343b)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}main{max-width:980px;margin:0 auto;padding:24px 16px}
+h1{font-size:24px;margin:0 0 4px}p{color:var(--mut);margin:0 0 12px}
+pre{background:light-dark(#fff,#111b20);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;font-size:12px;max-height:70vh}
+</style>
+</head>
+<body><main>
+<h1>Marigold WebGPU: model variant bench</h1>
+<p>Driven remotely. Loads model variants, times runs on fixed seeded inputs, and compares outputs between variants. GPU memory is released when idle; the wake lock is kept.</p>
+<div id="status">Idle.</div>
+<pre id="log"></pre>
+</main>
+<script type="module">
+import * as ort from '../ort/ort.webgpu.min.mjs'
+import {gaussian} from '../marigold-webgpu.js'
+ort.env.wasm.wasmPaths = new URL('../ort/', location.href).href
+ort.env.logLevel = 'warning'
+const $ = id => document.getElementById(id)
+const lines = []; const log = o => { lines.push(o); $('log').textContent = lines.map(r => JSON.stringify(r)).join('\n'); return o }
+const status = s => { $('status').textContent = s }
+const sessions = {}, outs = {}
+let busy = false, lastUse = Date.now(), wake = null
+async function lock() { try { if (!wake && document.visibilityState === 'visible') { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null }) } } catch (e) { wake = null } }
+document.addEventListener('visibilitychange', lock); lock()
+async function releaseAll() { for (const k of Object.keys(sessions)) { await sessions[k].release(); delete sessions[k] } }
+setInterval(async () => { if (!busy && Object.keys(sessions).length && Date.now() - lastUse > 10 * 60e3) { await releaseAll(); status('Idle: GPU memory released.') } }, 30e3)
+
+async function bytes(url) { const r = await fetch(url, {cache: 'no-store'}); if (!r.ok) throw new Error(r.status + ' ' + url); return new Uint8Array(await r.arrayBuffer()) }
+// manifest: <dir>/<name>.json {model, externalData[], sizes}
+async function load(label, manifestUrl, opts = {}) {
+  if (sessions[label]) return {label, cached: true}
+  const t0 = performance.now(), base = manifestUrl.replace(/[^/]+$/, '')
+  const man = await (await fetch(manifestUrl, {cache: 'no-store'})).json()
+  const graph = await bytes(base + man.model), externalData = []
+  for (const s of man.externalData) { status(`${label}: ${s}`); externalData.push({path: s, data: await bytes(base + s)}) }
+  const t1 = performance.now()
+  sessions[label] = await ort.InferenceSession.create(graph, {executionProviders: [opts.ep || 'webgpu'], graphOptimizationLevel: opts.opt || 'all', externalData, ...(opts.session || {})})
+  return {label, fetch_ms: Math.round(t1 - t0), create_ms: Math.round(performance.now() - t1)}
+}
+function feeds(kind, {h = 96, w = 96, cin = 12, batch = 1, t = 499, seed = 7}) {
+  if (kind === 'enc') return {image: new ort.Tensor('float32', gaussian(batch * 3 * h * 8 * w * 8, seed).map(v => Math.tanh(v)), [batch, 3, h * 8, w * 8])}
+  if (kind === 'dec') return {latent: new ort.Tensor('float32', gaussian(batch * 4 * h * w, seed), [batch, 4, h, w])}
+  return {sample: new ort.Tensor('float32', gaussian(batch * cin * h * w, seed), [batch, cin, h, w]), timestep: new ort.Tensor('int64', BigInt64Array.from([BigInt(t)]), [1])}
+}
+async function run(label, kind, o = {}) {
+  const s = sessions[label]; if (!s) throw new Error('not loaded ' + label)
+  const f = feeds(kind, o), n = o.n ?? 3, ms = []
+  let out
+  for (let i = 0; i < n; i++) {
+    const t0 = performance.now(); const r = await s.run(f); out = r[s.outputNames[0]].data; ms.push(Math.round(performance.now() - t0))
+  }
+  outs[label + (o.tag || '')] = out
+  let nan = 0, mn = Infinity, mx = -Infinity; for (const v of out) { if (!Number.isFinite(v)) nan++; else { if (v < mn) mn = v; if (v > mx) mx = v } }
+  return {label, kind, o: {...o}, ms, best: Math.min(...ms), nan, min: +mn.toFixed(3), max: +mx.toFixed(3)}
+}
+function cmp(a, b) {
+  const x = outs[a], y = outs[b]; if (!x || !y || x.length !== y.length) return {a, b, error: 'missing/size'}
+  let mn = Infinity, mx = -Infinity, se = 0, md = 0
+  for (let i = 0; i < x.length; i++) { const v = x[i]; if (v < mn) mn = v; if (v > mx) mx = v; const d = v - y[i]; se += d * d; md = Math.max(md, Math.abs(d)) }
+  const r = mx - mn
+  return {a, b, psnr: +(10 * Math.log10(r * r / Math.max(se / x.length, 1e-30))).toFixed(2), maxAbs: +md.toFixed(4), range: +r.toFixed(3)}
+}
+async function release(label) { if (label == null) return releaseAll(); if (sessions[label]) { await sessions[label].release(); delete sessions[label] } }
+// fire-and-poll: B.go(async B => {...}) -> poll B.state / B.result
+const B = {ort, sessions, outs, lines, load, run, cmp, release, log, state: 'idle', result: null, error: null,
+  get busy() { return busy }, get wake() { return !!wake },
+  go(fn) {
+    if (busy) return 'busy'
+    busy = true; B.state = 'running'; B.result = null; B.error = null; lock()
+    Promise.resolve().then(() => fn(B)).then(r => { B.result = r; B.state = 'done' }, e => { B.error = String(e?.message || e).slice(0, 1500); B.state = 'error' })
+      .finally(() => { busy = false; lastUse = Date.now(); status(`${B.state}.`) })
+    return 'started'
+  }}
+window.B = B
+const ad = await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'})
+log({gpu: ad ? `${ad.info.vendor} ${ad.info.architecture}` : 'none', f16: ad?.features.has('shader-f16'), ts: ad?.features.has('timestamp-query'), ort: ort.env.versions?.web})
+</script>
+</body></html>
