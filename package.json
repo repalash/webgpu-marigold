@@ -1,14 +1,54 @@
 {
   "name": "webgpu-marigold",
   "version": "0.1.0",
-  "description": "Marigold v1.1 (photo to normals, depth, albedo, roughness, metallic) in the browser with onnxruntime-web on WebGPU",
+  "description": "Marigold v1.1 in the browser: depth, surface normals, albedo, roughness and metallic from one photo, with onnxruntime-web on WebGPU",
+  "keywords": [
+    "marigold",
+    "webgpu",
+    "onnxruntime-web",
+    "depth-estimation",
+    "monocular-depth",
+    "surface-normals",
+    "normal-estimation",
+    "intrinsic-image-decomposition",
+    "albedo",
+    "pbr",
+    "relighting",
+    "diffusion",
+    "browser"
+  ],
+  "author": "repalash <palash@shaders.app>",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/repalash/webgpu-marigold#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/repalash/webgpu-marigold.git"
+  },
+  "bugs": {
+    "url": "https://github.com/repalash/webgpu-marigold/issues"
+  },
   "type": "module",
-  "main": "dist/marigold-webgpu.js",
-  "types": "dist/marigold-webgpu.d.ts",
-  "files": ["dist", "src"],
+  "main": "./dist/marigold-webgpu.js",
+  "module": "./dist/marigold-webgpu.js",
+  "types": "./dist/marigold-webgpu.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/marigold-webgpu.d.ts",
+      "import": "./dist/marigold-webgpu.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "upload": "npm run build && python3 scripts/upload_lib.py"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "dev": "npm run build && node scripts/serve.mjs",
+    "upload": "npm run build && python3 scripts/upload_lib.py",
+    "prepublishOnly": "npm test"
   },
   "peerDependencies": {
     "onnxruntime-web": ">=1.31.1"
@@ -17,6 +57,7 @@
     "onnxruntime-web": "1.31.1",
     "typescript": "^5.9.3"
   },
-  "repository": {"type": "git", "url": "git+https://github.com/repalash/webgpu-marigold.git"},
-  "license": "Apache-2.0"
+  "publishConfig": {
+    "access": "public"
+  }
 }

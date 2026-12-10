@@ -10,6 +10,6 @@ pairs = []
 for f in ['marigold-webgpu.js', 'marigold-webgpu.d.ts']:
     pairs.append(f'{root}/dist/{f}::v{v}/{f}')
 pairs.append(f'{root}/dist/marigold-webgpu.js::marigold-webgpu.js')
-for p in ['test', 'bench']:
+for p in ['test', 'bench', 'demo']:
     pairs.append(f'{root}/pages/{p}/index.html::{p}/index.html')
 sys.exit(subprocess.call([sys.executable, os.path.join(root, 'scripts/upload.py'), 'p/marigold-webgpu', *pairs], env={**os.environ, 'FORCE': '1'}))

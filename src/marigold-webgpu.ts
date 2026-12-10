@@ -101,7 +101,8 @@ function bilWeights(inSize: number, outSize: number) {
     }
     return {idx, w}
 }
-function resample(src: Float32Array, C: number, H: number, W: number, OH: number, OW: number, aa: boolean) {
+/** Resizes planar float images (C x H x W) like PyTorch's bilinear `interpolate` (align_corners false), with `aa` its antialias option. */
+export function resample(src: Float32Array, C: number, H: number, W: number, OH: number, OW: number, aa: boolean) {
     const fx = (aa ? aaWeights : bilWeights)(W, OW), fy = (aa ? aaWeights : bilWeights)(H, OH)
     const tmp = new Float32Array(C * H * OW), out = new Float32Array(C * OH * OW)
     for (let c = 0; c < C; c++) for (let y = 0; y < H; y++) {

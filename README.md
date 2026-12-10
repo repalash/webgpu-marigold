@@ -1,76 +1,156 @@
 # webgpu-marigold
 
-[Marigold v1.1](https://marigoldcomputervision.github.io/) (PRS-ETH) running in the browser with
-[onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/) on WebGPU. From one photo it predicts:
+[![npm](https://img.shields.io/npm/v/webgpu-marigold)](https://www.npmjs.com/package/webgpu-marigold)
+[![CI](https://github.com/repalash/webgpu-marigold/actions/workflows/ci.yml/badge.svg)](https://github.com/repalash/webgpu-marigold/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-| task | maps |
-|---|---|
-| `depth` | affine-invariant depth, 0 near .. 1 far |
-| `normals` | camera-space normals (x right, y up, z towards the camera) |
-| `appearance` | albedo (sRGB), roughness and metallic (linear) |
+Depth, surface normals, albedo, roughness and metallic from a single photo, **in the browser**:
+[Marigold v1.1](https://marigoldcomputervision.github.io/) by PRS-ETH, running with
+[onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/) on WebGPU. The photo never leaves the machine.
 
-It runs the diffusers pipelines (`MarigoldDepthPipeline`, `MarigoldNormalsPipeline`, `MarigoldIntrinsicsPipeline`,
-ensemble size 1) as fp16 ONNX models: 4 DDIM steps, 768 px processing resolution.
+**[Try the demo](https://files.threepipe.org/p/marigold-webgpu/demo/)** · [Relight a photo in 3D (threepipe)](https://dev.threepipe.org/examples/marigold-relight/) · [npm](https://www.npmjs.com/package/webgpu-marigold)
 
-- Live in threepipe: [marigold-relight example](https://dev.threepipe.org/examples/marigold-relight/) (relights the photo in 3D with the maps)
-- Test page (compares with fp32 references): https://files.threepipe.org/p/marigold-webgpu/test/
-- Model set and how the models were made: [models/README.md](models/README.md)
+![A photo and the maps predicted from it in the browser: depth, normals, albedo, roughness, metallic](https://raw.githubusercontent.com/repalash/webgpu-marigold/main/docs/images/maps.jpg)
+
+<sub>Computed by this package in Chrome on an Apple M4 Pro (768 px, 4 steps). Photo by Viaceslav Kat on
+[Pexels](https://www.pexels.com/photo/gray-fabric-sofa-placed-indoor-1571468/).</sub>
+
+The maps are enough to relight the photo: the [threepipe example](https://dev.threepipe.org/examples/marigold-relight/)
+turns the depth into a mesh and the rest into a PBR material, lit by a point light that follows the pointer.
+
+![The photo relit in 3D with threepipe, a light moving across it](https://raw.githubusercontent.com/repalash/webgpu-marigold/main/docs/images/relight.webp)
+
+## What it computes
+
+| task | output | |
+|---|---|---|
+| `depth` | `depth` H×W | affine-invariant depth, 0 near .. 1 far |
+| `normals` | `normals` H×W×3 | unit vectors in camera space: x right, y up, z towards the camera |
+| `appearance` | `albedo` H×W×3, `roughness` H×W, `metallic` H×W | albedo in sRGB, roughness and metallic linear, all 0..1 |
+
+It runs the same steps as the diffusers pipelines (`MarigoldDepthPipeline`, `MarigoldNormalsPipeline`,
+`MarigoldIntrinsicsPipeline`, ensemble size 1): resize to 768 px, VAE encode, 4 DDIM steps of the task's UNet, VAE decode,
+post-processing. In fp16 on WebGPU the maps are within 42 to 47 dB PSNR of an fp32 diffusers run with the same noise.
+
+## Install
+
+```bash
+npm install webgpu-marigold onnxruntime-web
+```
+
+or from a CDN, without a build step:
+
+```html
+<script type="importmap">
+{ "imports": {
+  "onnxruntime-web/webgpu": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs",
+  "webgpu-marigold": "https://cdn.jsdelivr.net/npm/webgpu-marigold@0.1.0/dist/marigold-webgpu.js"
+} }
+</script>
+```
+
+The build is also on threepipe cloud: `https://files.threepipe.org/p/marigold-webgpu/v0.1.0/marigold-webgpu.js`.
 
 ## Use
 
 ```js
 import * as ort from 'onnxruntime-web/webgpu'
-import {MarigoldWeb} from 'https://files.threepipe.org/p/marigold-webgpu/v0.1.0/marigold-webgpu.js'
+import {MarigoldWeb} from 'webgpu-marigold'
 
+// where onnxruntime-web finds its .wasm files (a bundler may copy them; a CDN works too)
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/'
+
 if (!await MarigoldWeb.isSupported()) throw new Error('needs WebGPU with shader-f16')
 
-const mg = new MarigoldWeb({ort})
-await mg.load('normals', p => console.log(p.key, p.loaded, '/', p.total))
+const marigold = new MarigoldWeb({ort})
+await marigold.load('normals', p => console.log(`${p.key} ${p.loaded} / ${p.total} bytes`))
+
 const {data, width, height} = ctx.getImageData(0, 0, w, h) // RGBA, rows top to bottom
-const r = await mg.predict(data, width, height, {task: 'normals'})
-r.maps.normals // Float32Array, H*W*3, in [-1, 1]
-await mg.dispose() // frees the GPU memory
+const result = await marigold.predict(data, width, height, {task: 'normals'})
+result.maps.normals // Float32Array, width * height * 3, in [-1, 1]
+
+await marigold.dispose() // releases the GPU memory of the models
 ```
 
-`maps.normals` and `maps.albedo` are H×W×3 interleaved; `maps.depth`, `maps.roughness` and `maps.metallic` are H×W.
-All are at the input size unless `matchInputResolution: false`.
+### API
 
-Options of `predict`: `steps` (4), `resolution` (768), `seed`, `noise` (the initial noise, for tests),
-`decoder: 'tiny'` (TAESD: 14x faster decode, approximate; `load(task, cb, {decoder: 'tiny'})` first), `onStep`.
+`new MarigoldWeb({ort, models?, cacheName?, provider?, optimization?})`
 
-### Cost
+- `ort`: the onnxruntime-web module (the WebGPU build).
+- `models`: URL of the model set index. Defaults to the hosted fp16 set (`MARIGOLD_MODELS`).
+- `cacheName`: Cache API store for the model files, or `null`. Default `'marigold-v1.1-fp16'`.
 
-- Requires WebGPU with the `shader-f16` feature (`MarigoldWeb.isSupported()` checks it). Tested in Chrome 157 on an Apple M4 Pro.
-- Download: about 160 MB shared (VAE) plus 1.73 GB per task. Kept in the Cache API (`cacheName`) where the page
-  can use it; not on `http:` or in sandboxed (opaque-origin) pages.
-- GPU memory: about 2 to 3 GB while a task is loaded (the UNet weights are 1.73 GB); `load` releases the other tasks' UNets.
-- Time (Apple M4 Pro, Chrome 157, 768 px, 4 steps): about 3.2 s for depth or normals, 4.3 s for appearance.
-
-## CDN
-
-The built module is on threepipe cloud:
-
-- `https://files.threepipe.org/p/marigold-webgpu/v<version>/marigold-webgpu.js` (and `.d.ts`), pinned
-- `https://files.threepipe.org/p/marigold-webgpu/marigold-webgpu.js`, latest (used by the pages)
-- the models: `https://files.threepipe.org/p/marigold-webgpu/models/v1.1-fp16-r2.json` (the default `models`)
-
-`npm run upload` builds and uploads the module and the pages (needs `TP_CLOUD_KEY` in `~/.config/threepipe-cloud/.env`).
-
-## Layout
-
-| path | |
+| method | |
 |---|---|
-| `src/marigold-webgpu.ts` | the module: preprocessing, DDIM, model loading, post-processing (only needs onnxruntime-web) |
-| `pages/test/` | parity test against fp32 diffusers references (data on the CDN under `test/data/`) |
-| `pages/bench/` | per-model timing page |
-| `models/README.md` | the model set: IO of each model, graph rewrites, measurements, licences |
-| `scripts/` | Python: export from diffusers, fp16 + sharding, ORT fusions, references, uploads ([scripts/README.md](scripts/README.md)) |
+| `MarigoldWeb.isSupported()` | resolves true when WebGPU with `shader-f16` is available |
+| `load(task, onProgress?, {decoder?, keepOthers?})` | downloads (or reads from the cache) and creates the models of a task. Other tasks' UNets are released unless `keepOthers` |
+| `predict(rgba, width, height, options?)` | runs a task; resolves `{width, height, maps, timings}` |
+| `downloadSize(task, decoder?)` | bytes `load` would fetch |
+| `unload(task)`, `dispose()` | release a task's UNet, or all models |
 
-## Licences
+Options of `predict`:
+
+| option | default | |
+|---|---|---|
+| `task` | `'normals'` | `'depth'`, `'normals'` or `'appearance'` |
+| `steps` | `4` | DDIM steps (1 and 2 work, with less detail) |
+| `resolution` | `768` | processing size of the long edge |
+| `seed` | `2024` | seed of the initial noise |
+| `decoder` | `'full'` | `'tiny'`: [TAESD](https://github.com/madebyollin/taesd), about 14x faster decode, approximate. Load it with `load(task, cb, {decoder: 'tiny'})` |
+| `matchInputResolution` | `true` | resize the maps to the input size, else they are at the processing resolution |
+| `noise` | | the initial noise instead of the seed (tests) |
+| `onStep` | | `(step, steps) => void` |
+
+## Requirements and cost
+
+- A browser with WebGPU and its `shader-f16` feature (`MarigoldWeb.isSupported()` checks both). Tested in Chrome 157 on an Apple M4 Pro; reports from other browsers and GPUs are welcome.
+- Download: about 160 MB shared (VAE) plus 1.73 GB per task (fp16 UNet). Stored with the Cache API when the page can use it
+  (not on `http:` other than localhost, and not in sandboxed pages).
+- GPU memory: about 2 to 3 GB with one task loaded.
+- Time with the models loaded, Chrome 157 on an Apple M4 Pro, 768 px, 4 steps (it varies with what else the GPU is doing):
+
+| task | total | |
+|---|---|---|
+| depth | about 3.3 s | encode 0.6 s, 4 UNet steps 1.9 s, decode 1.0 s |
+| normals | about 3.3 s | the same |
+| appearance | about 4.3 s | two targets to decode (albedo, material) |
+| appearance, tiny decoder | about 2.8 s | decode 0.1 s per target |
+
+## Models
+
+The converted models are hosted on threepipe cloud and listed in an index
+([`v1.1-fp16-r2.json`](https://files.threepipe.org/p/marigold-webgpu/models/v1.1-fp16-r2.json)); the files are
+immutable and cached for a year. They are the Marigold v1.1 checkpoints exported to ONNX, in fp16, with the attention
+and GroupNorm fused into the kernels the onnxruntime WebGPU backend has. [models/README.md](models/README.md) lists
+the inputs and outputs of each model, the graph changes and their measured accuracy; [scripts/](scripts/) has the
+Python that builds them, to host your own copy (`new MarigoldWeb({ort, models: 'https://…/models.json'})`).
+
+## Develop
+
+```bash
+npm install
+npm run dev   # http://localhost:8790/demo/, /test/ (parity with fp32 references), /bench/ (per-model timing)
+npm test      # unit tests of the scheduler, noise, resampling and preprocessing against diffusers and PyTorch
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licences and credits
 
 - This code: Apache-2.0 ([LICENSE](LICENSE)).
-- The Marigold v1.1 models: CreativeML Open RAIL++-M ([models/LICENSE-models.txt](models/LICENSE-models.txt)); its use
-  restrictions apply to the converted models and to anything built on them.
-- TAESD (optional decoder): MIT, by madebyollin.
-- Paper: Ke et al., "Marigold: Affordable Adaptation of Diffusion-Based Image Generators for Image Analysis", arXiv 2505.09358.
+- Marigold v1.1 models: by PRS-ETH (ETH Zürich), under the CreativeML Open RAIL++-M licence
+  ([models/LICENSE-models.txt](models/LICENSE-models.txt)). Its use restrictions apply to the converted models and to
+  anything built with them.
+- TAESD decoder: by madebyollin, MIT.
+- Sample photo: Viaceslav Kat, [Pexels licence](https://www.pexels.com/license/).
+
+If you use Marigold in research, cite the authors:
+
+```bibtex
+@article{ke2025marigold,
+  title   = {Marigold: Affordable Adaptation of Diffusion-Based Image Generators for Image Analysis},
+  author  = {Ke, Bingxin and Qu, Kevin and Wang, Tianfu and Metzger, Nando and Huang, Shengyu and Li, Bo and Obukhov, Anton and Schindler, Konrad},
+  journal = {arXiv preprint arXiv:2505.09358},
+  year    = {2025}
+}
+```

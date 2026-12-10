@@ -9,9 +9,9 @@ for running in the browser. Original weights and model cards:
 - Paper: Ke et al., "Marigold: Affordable Adaptation of Diffusion-Based Image Generators for Image Analysis", arXiv 2505.09358
 - Optional fast decoder: TAESD by madebyollin, https://huggingface.co/madebyollin/taesd (MIT)
 
-License: CreativeML Open RAIL++-M for the Marigold models (see LICENSE.txt). Its use restrictions (Attachment A) apply.
+License: CreativeML Open RAIL++-M for the Marigold models (see [LICENSE-models.txt](LICENSE-models.txt)). Its use restrictions (Attachment A) apply.
 
-## Model set r2 (current): `../v1.1-fp16-r2.json`
+## Model set r2 (current): [`v1.1-fp16-r2.json`](https://files.threepipe.org/p/marigold-webgpu/models/v1.1-fp16-r2.json)
 
 The index maps each model to its graph and weight shards on `https://files.threepipe.org/a/<sha8>/…` (immutable,
 cached for a year). Index format: `{name, rev, decoderOutput: "raw", models: {<key>: {graph, graphSha256,
@@ -55,6 +55,6 @@ PSNR vs fp32 on the same inputs, and best-of-n time per call, against set r1 (pl
 Scheduler: DDIM, v-prediction, zero-SNR rescaled betas (scaled_linear 0.00085 to 0.012), trailing spacing, 4 steps
 (1 to 2 steps run, but lose detail).
 
-## Set r1 (old): `vae_encoder.*`, `vae_decoder.*`, `unet_<task>/*` in this folder
+## Set r1 (old): `vae_encoder.*`, `vae_decoder.*`, `unet_<task>/*` in https://files.threepipe.org/p/marigold-webgpu/models/
 
 Plain export; `vae_decoder` returns `(clip(decode(latent / k), -1, 1) + 1) / 2`. Kept for older pages.
