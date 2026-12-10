@@ -38,5 +38,11 @@ threepipe cloud. A new model set gets a new index (`models/<name>.json` style, s
    `npm-publish` environment, with npm trusted publishing and provenance) and tags it `v<version>`.
 3. `npm run upload` puts the build on threepipe cloud under `p/marigold-webgpu/v<version>/` (needs a threepipe cloud key).
 
-The first version is published by hand (`npm publish`), because npm needs the package to exist before a trusted
-publisher can be added to it.
+Setting up publishing, once:
+
+1. Publish the first version by hand (`npm login`, then `npm publish`): npm needs the package to exist before a trusted
+   publisher can be added to it.
+2. On npmjs.com, package settings, Trusted publishing: GitHub Actions, this repository, workflow `publish.yml`,
+   environment `npm-publish`.
+3. In the GitHub repository settings: give the `npm-publish` environment required reviewers, and add the repository
+   variable `NPM_PUBLISH` = `true`. Until then the workflow skips publishing.

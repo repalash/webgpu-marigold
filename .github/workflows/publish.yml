@@ -2,6 +2,8 @@ name: Publish to npm
 # Publishes when the version in package.json on main is not on npm yet, after approval of the npm-publish environment.
 # npm trusted publishing (OIDC, no token): on npmjs.com, the package's trusted publisher is this repository, workflow
 # publish.yml, environment npm-publish. The first version is published by hand (a package must exist to add one).
+# Off until set up: the repository variable NPM_PUBLISH must be 'true', and the npm-publish environment should have
+# required reviewers (GitHub creates it unprotected on first use).
 on:
   push:
     branches: [main]
@@ -13,6 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   check:
+    if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.v.outputs.publish }}
