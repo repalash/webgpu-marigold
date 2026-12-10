@@ -1,6 +1,6 @@
 {
   "name": "webgpu-marigold",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Marigold v1.1 in the browser: depth, surface normals, albedo, roughness and metallic from one photo, with onnxruntime-web on WebGPU",
   "keywords": [
     "marigold",

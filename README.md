@@ -27,10 +27,37 @@ turns the depth into a mesh and the rest into a PBR material, lit by a point lig
 | `depth` | `depth` H×W | affine-invariant depth, 0 near .. 1 far |
 | `normals` | `normals` H×W×3 | unit vectors in camera space: x right, y up, z towards the camera |
 | `appearance` | `albedo` H×W×3, `roughness` H×W, `metallic` H×W | albedo in sRGB, roughness and metallic linear, all 0..1 |
+| `lighting` | `albedo`, `shading`, `residual`, each H×W×3 | linear: photo ≈ albedo × shading + residual; albedo is absolute, shading and residual are up to a scale |
 
 It runs the same steps as the diffusers pipelines (`MarigoldDepthPipeline`, `MarigoldNormalsPipeline`,
 `MarigoldIntrinsicsPipeline`, ensemble size 1): resize to 768 px, VAE encode, 4 DDIM steps of the task's UNet, VAE decode,
-post-processing. In fp16 on WebGPU the maps are within 42 to 47 dB PSNR of an fp32 diffusers run with the same noise.
+post-processing. In fp16 on WebGPU the maps are within 42 to 53 dB PSNR of an fp32 diffusers run with the same noise.
+
+### Light of a photo
+
+The `lighting` maps and the normals give the light in a photo, to relight it or to light a 3D scene like it:
+
+```js
+import {fitLighting, shadingScale} from 'webgpu-marigold'
+const L = await mg.predict(rgba, w, h, {task: 'lighting'}) // albedo, shading, residual
+const N = await mg.predict(rgba, w, h, {task: 'normals'})
+const k = shadingScale(rgba, L.maps.albedo, L.maps.shading) // photo ≈ albedo * k * shading
+const S = L.maps.shading.map(v => v * k)
+const light = fitLighting(N.maps.normals, S) // irradiance = π * S
+light.sh.forEach((c, i) => probe.sh.coefficients[i].set(...c)) // three.js LightProbe
+sun.position.fromArray(light.direction); sun.color.setRGB(...light.directional) // DirectionalLight, intensity 1
+```
+
+| function | |
+|---|---|
+| `shadingScale(photo, albedo, shading, step?)` | the scale k for which photo ≈ albedo · k · shading (median luminance ratio, so highlights don't pull it) |
+| `fitLighting(normals, shading, {step, mask, ridge}?)` | least squares fit of the irradiance π · shading: 9 SH coefficients in three.js `LightProbe` convention, and an ambient + main light (direction, irradiance) with its fit error. Directions are in the camera frame of the normals |
+| `shIrradianceBasis(x, y, z)` | the 9 basis values of three.js `shGetIrradianceAt` |
+| `srgbToLinear`, `linearToSrgb` | per channel, 0..1 |
+
+[examples/marigold-relight](https://dev.threepipe.org/examples/marigold-relight/) in threepipe uses them to relight a
+photo: the photo times a gain, minus the estimated main light where the photo has it, plus the lights added in 3D, so
+with no edit the render is the photo.
 
 ## Install
 
@@ -92,7 +119,7 @@ Options of `predict`:
 
 | option | default | |
 |---|---|---|
-| `task` | `'normals'` | `'depth'`, `'normals'` or `'appearance'` |
+| `task` | `'normals'` | `'depth'`, `'normals'`, `'appearance'` or `'lighting'` |
 | `steps` | `4` | DDIM steps (1 and 2 work, with less detail) |
 | `resolution` | `768` | processing size of the long edge |
 | `seed` | `2024` | seed of the initial noise |
@@ -115,6 +142,7 @@ Options of `predict`:
 | normals | about 3.3 s | the same |
 | appearance | about 4.3 s | two targets to decode (albedo, material) |
 | appearance, tiny decoder | about 2.8 s | decode 0.1 s per target |
+| lighting | about 6 s | three targets to decode (albedo, shading, residual) |
 
 ## Models
 

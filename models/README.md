@@ -25,10 +25,11 @@ externalData: [{path, url, size, sha256}]}}}`; `path` is the external-data locat
 | `unet_normals` | sample [B,8,h,w], timestep int64 [1] -> v-prediction [B,4,h,w] |
 | `unet_depth` | sample [B,8,h,w], timestep int64 [1] -> v-prediction [B,4,h,w] |
 | `unet_appearance` | sample [B,12,h,w], timestep int64 [1] -> v-prediction [B,8,h,w] (targets: albedo, material) |
+| `unet_lighting` | sample [B,16,h,w], timestep int64 [1] -> v-prediction [B,12,h,w] (targets: albedo, shading, residual) |
 
 Post-processing of the decoder output, as diffusers: clip to [-1,1], then normals: normalise; depth: mean of the 3
 channels, then `(x+1)/2` (one channel); albedo and material: `(x+1)/2` (material = R roughness, G metallicity, linear;
-albedo sRGB).
+albedo sRGB); lighting targets: `(x+1)/2`, all linear.
 
 ### What changed from the originals
 
@@ -51,6 +52,9 @@ PSNR vs fp32 on the same inputs, and best-of-n time per call, against set r1 (pl
 | VAE decoder | 1631 ms, 45.7 dB | 1427 ms, 45.7 dB |
 | VAE encoder | 747 ms, 51.0 dB | 641 ms, 51.3 dB |
 | TAESD decoder | | 102 ms |
+
+Whole lighting task (4 steps, full decoder) against the fp32 diffusers-exact reference with the same noise: albedo
+43.2 dB, shading 44.1 dB, residual 53.1 dB.
 
 Scheduler: DDIM, v-prediction, zero-SNR rescaled betas (scaled_linear 0.00085 to 0.012), trailing spacing, 4 steps
 (1 to 2 steps run, but lose detail).
