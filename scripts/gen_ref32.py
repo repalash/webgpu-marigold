@@ -5,7 +5,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(__file__))
 from ddim import alphas_cumprod, timesteps, step
 img_path, task, res, outdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-T = {'appearance': 2, 'normals': 1, 'depth': 1}[task]
+T = {'appearance': 2, 'normals': 1, 'depth': 1, 'lighting': 3}[task]
 os.makedirs(outdir, exist_ok=True)
 img = torch.from_numpy(np.asarray(Image.open(img_path).convert('RGB'))).permute(2, 0, 1)[None].float() / 255
 H, W = img.shape[-2:]; nh, nw = H * res // max(H, W), W * res // max(H, W)

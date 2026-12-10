@@ -10,8 +10,8 @@
 // Source: https://github.com/repalash/webgpu-marigold
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-export type MarigoldTask = 'normals' | 'depth' | 'appearance'
-type TargetSpace = 'normals' | 'depth' | 'srgb' | 'stack'
+export type MarigoldTask = 'normals' | 'depth' | 'appearance' | 'lighting'
+type TargetSpace = 'normals' | 'depth' | 'srgb' | 'linear' | 'stack'
 interface Target {name: string, space: TargetSpace, sub?: (string | null)[]}
 
 export const MARIGOLD_TASKS: Record<MarigoldTask, {unet: string, targets: Target[]}> = {
@@ -21,6 +21,12 @@ export const MARIGOLD_TASKS: Record<MarigoldTask, {unet: string, targets: Target
         {name: 'albedo', space: 'srgb'},
         {name: 'material', space: 'stack', sub: ['roughness', 'metallic', null]},
     ]},
+    // photo (linear) ~ albedo * shading + residual; shading and residual are up to a scale (see shadingScale)
+    lighting: {unet: 'unet_lighting', targets: [
+        {name: 'albedo', space: 'linear'},
+        {name: 'shading', space: 'linear'},
+        {name: 'residual', space: 'linear'},
+    ]},
 }
 
 export const MARIGOLD_MODELS = 'https://files.threepipe.org/p/marigold-webgpu/models/v1.1-fp16-r2.json'
@@ -28,7 +34,10 @@ export const MARIGOLD_MODELS = 'https://files.threepipe.org/p/marigold-webgpu/mo
 export interface MarigoldResult {
     width: number
     height: number
-    /** normals and albedo: H*W*3 interleaved, rows top to bottom. depth (0 near .. 1 far, affine-invariant), roughness and metallic: H*W. */
+    /**
+     * Rows top to bottom. normals, albedo, shading, residual: H*W*3 interleaved; depth (0 near .. 1 far, affine-invariant),
+     * roughness, metallic: H*W. albedo is sRGB from 'appearance' and linear from 'lighting'.
+     */
     maps: Record<string, Float32Array>
     /** ms spent in each stage: pre, encode, unet, decode */
     timings: Record<string, number>
@@ -331,4 +340,165 @@ export class MarigoldWeb {
         tm.decode = performance.now() - t0
         return {width: OW, height: OH, maps, timings: tm}
     }
+}
+
+// ---------- lighting estimation from the 'lighting' and 'normals' maps ----------
+// A diffuse surface with albedo A under irradiance E has the radiance A * E / π (three.js: BRDF_Lambert). Marigold's
+// lighting task gives photo ≈ albedo * shading + residual, with shading up to a scale k, so k * shading ≈ E / π.
+
+/** sRGB-encoded value in [0, 1] to linear (the sRGB EOTF). */
+export const srgbToLinear = (c: number) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+/** linear value to sRGB-encoded. */
+export const linearToSrgb = (c: number) => c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055
+
+/**
+ * The scale k for which photo ≈ albedo * k * shading (Marigold's shading is up to a scale, its albedo is not): the median
+ * of luminance(photo) / luminance(albedo * shading) over the pixels where albedo * shading is not dark, so the residual
+ * (highlights) does not pull it up.
+ * @param photo - RGBA bytes, sRGB (rows top to bottom), the same size as the maps
+ * @param albedo - linear H*W*3, from the 'lighting' task
+ * @param shading - linear H*W*3, from the 'lighting' task
+ */
+export function shadingScale(photo: ArrayLike<number>, albedo: Float32Array, shading: Float32Array, step = 3) {
+    const lum = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+    const ratios: number[] = []
+    for (let i = 0, n = albedo.length / 3; i < n; i += step) {
+        const as = lum(albedo[3 * i] * shading[3 * i], albedo[3 * i + 1] * shading[3 * i + 1], albedo[3 * i + 2] * shading[3 * i + 2])
+        if (as < 0.01) continue
+        ratios.push(lum(srgbToLinear(photo[4 * i] / 255), srgbToLinear(photo[4 * i + 1] / 255), srgbToLinear(photo[4 * i + 2] / 255)) / as)
+    }
+    if (!ratios.length) return 1
+    ratios.sort((a, b) => a - b)
+    return ratios[ratios.length >> 1]
+}
+
+/**
+ * The irradiance basis of three.js `shGetIrradianceAt` / `SphericalHarmonics3.getIrradianceAt` (the cosine-convolved
+ * real SH, coefficient order y, z, x, xy, yz, 3z²-1, xz, x²-y²): irradiance(n) = Σ coefficient[i] * basis[i](n).
+ */
+export function shIrradianceBasis(x: number, y: number, z: number, out = new Float64Array(9)) {
+    out[0] = 0.886227
+    out[1] = 2 * 0.511664 * y; out[2] = 2 * 0.511664 * z; out[3] = 2 * 0.511664 * x
+    out[4] = 2 * 0.429043 * x * y; out[5] = 2 * 0.429043 * y * z; out[6] = 0.743125 * z * z - 0.247708
+    out[7] = 2 * 0.429043 * x * z; out[8] = 0.429043 * (x * x - y * y)
+    return out
+}
+
+export interface LightingEstimate {
+    /** 9 RGB coefficients for a three.js `LightProbe` (`sh.coefficients[i].set(...sh[i])`), in the camera frame of the normals */
+    sh: [number, number, number][]
+    /** the main light of an ambient + directional fit: direction towards the light (unit, camera frame) */
+    direction: [number, number, number]
+    /** its irradiance (three.js `DirectionalLight` color * intensity) */
+    directional: [number, number, number]
+    /** the constant irradiance around it (three.js `AmbientLight` color * intensity) */
+    ambient: [number, number, number]
+    /** relative RMS error of the SH fit and of the ambient + directional fit (0 is exact) */
+    error: {sh: number, directional: number}
+}
+
+/**
+ * Fits the lighting of a photo from its normals and diffuse shading: a 9-coefficient SH irradiance (three.js `LightProbe`)
+ * by least squares, and from its first band the main light direction, with an ambient + directional fit along it.
+ * Only the directions the visible surfaces face are constrained; a small ridge keeps the rest near zero.
+ * @param normals - H*W*3 camera-space unit normals (the 'normals' task)
+ * @param shading - H*W*3 linear shading times its scale (`shadingScale`), so that irradiance = π * shading
+ * @param options.step - use every step-th pixel (default 2); options.mask - per pixel weight (0 skips)
+ */
+export function fitLighting(normals: Float32Array, shading: Float32Array, {step = 2, mask = undefined as ArrayLike<number> | undefined, ridge = 1e-3} = {}): LightingEstimate {
+    const n = normals.length / 3, B = new Float64Array(9)
+    const M = new Float64Array(81), rhs = [new Float64Array(9), new Float64Array(9), new Float64Array(9)]
+    let count = 0, sumSq = 0
+    for (let i = 0; i < n; i += step) {
+        const w = mask ? mask[i] : 1
+        if (!w) continue
+        shIrradianceBasis(normals[3 * i], normals[3 * i + 1], normals[3 * i + 2], B)
+        for (let a = 0; a < 9; a++) {
+            for (let b = a; b < 9; b++) M[a * 9 + b] += w * B[a] * B[b]
+            for (let c = 0; c < 3; c++) rhs[c][a] += w * B[a] * Math.PI * shading[3 * i + c]
+        }
+        for (let c = 0; c < 3; c++) sumSq += w * (Math.PI * shading[3 * i + c]) ** 2
+        count += w
+    }
+    for (let a = 0; a < 9; a++) for (let b = 0; b < a; b++) M[a * 9 + b] = M[b * 9 + a]
+    let tr = 0
+    for (let a = 0; a < 9; a++) tr += M[a * 9 + a]
+    for (let a = 0; a < 9; a++) M[a * 9 + a] += ridge * tr / 9
+    const coef = rhs.map(r => solveSPD(M, r, 9))
+    const sh = Array.from({length: 9}, (_, i) => [coef[0][i], coef[1][i], coef[2][i]] as [number, number, number])
+
+    // main light: the first band points to it (Sloan, "Stupid Spherical Harmonics Tricks"; luminance weights). With
+    // normals on one hemisphere that is only a start: the ambient + directional model, π * shading ≈ a + c * max(0, n·d),
+    // is then fitted over d by a local search on the sphere (a and c by least squares for each d).
+    const L = (i: number) => 0.2126 * coef[0][i] + 0.7152 * coef[1][i] + 0.0722 * coef[2][i]
+    const norm = (v: number[]) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l] as [number, number, number] }
+    let d = norm([L(3), L(1), L(2)])
+    const idx: number[] = []
+    for (let i = 0; i < n; i += step) if (!mask || mask[i]) idx.push(i)
+    const sub = idx.length > 40000 ? idx.filter((_, j) => j % Math.ceil(idx.length / 40000) === 0) : idx
+    const ambDir = (dd: number[], pts: number[]) => {
+        let s11 = 0, s12 = 0, s22 = 0, yy = 0
+        const t1 = [0, 0, 0], t2 = [0, 0, 0]
+        for (const i of pts) {
+            const w = mask ? mask[i] : 1
+            const f = Math.max(0, normals[3 * i] * dd[0] + normals[3 * i + 1] * dd[1] + normals[3 * i + 2] * dd[2])
+            s11 += w; s12 += w * f; s22 += w * f * f
+            for (let c = 0; c < 3; c++) { const y = Math.PI * shading[3 * i + c]; t1[c] += w * y; t2[c] += w * f * y; yy += w * y * y }
+        }
+        const det = s11 * s22 - s12 * s12
+        const a = [0, 0, 0], k = [0, 0, 0]
+        let err = 0
+        for (let c = 0; c < 3; c++) {
+            k[c] = det > 1e-12 ? Math.max(0, (s11 * t2[c] - s12 * t1[c]) / det) : 0
+            a[c] = (t1[c] - k[c] * s12) / (s11 || 1)
+            // squared error of a + k f against y, from the sums
+            err += a[c] * a[c] * s11 + k[c] * k[c] * s22 + 2 * a[c] * k[c] * s12 - 2 * a[c] * t1[c] - 2 * k[c] * t2[c]
+        }
+        return {a, k, err: err + yy}
+    }
+    let best = ambDir(d, sub)
+    for (let ang = 0.3; ang > 0.002; ang /= 2) {
+        let moved = true
+        while (moved) {
+            moved = false
+            // two tangent directions at d
+            const up = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+            const t1v = norm([up[1] * d[2] - up[2] * d[1], up[2] * d[0] - up[0] * d[2], up[0] * d[1] - up[1] * d[0]])
+            const t2v = [d[1] * t1v[2] - d[2] * t1v[1], d[2] * t1v[0] - d[0] * t1v[2], d[0] * t1v[1] - d[1] * t1v[0]]
+            for (const [u, v] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const cand = norm([0, 1, 2].map(c => d[c] + Math.tan(ang) * (u * t1v[c] + v * t2v[c])))
+                const r = ambDir(cand, sub)
+                if (r.err < best.err - 1e-12) { best = r; d = cand; moved = true }
+            }
+        }
+    }
+    const fin = ambDir(d, idx)
+    const ambient = fin.a as [number, number, number], directional = fin.k as [number, number, number]
+    let errSh = 0
+    for (const i of idx) {
+        const w = mask ? mask[i] : 1
+        shIrradianceBasis(normals[3 * i], normals[3 * i + 1], normals[3 * i + 2], B)
+        for (let c = 0; c < 3; c++) {
+            let e = 0
+            for (let k = 0; k < 9; k++) e += coef[c][k] * B[k]
+            errSh += w * (e - Math.PI * shading[3 * i + c]) ** 2
+        }
+    }
+    const errDir = Math.max(0, fin.err)
+    const rel = (e: number) => sumSq ? Math.sqrt(e / sumSq) : 0
+    return {sh, direction: d, directional, ambient, error: {sh: rel(errSh), directional: rel(errDir)}}
+}
+
+// Cholesky solve of a symmetric positive definite system (row-major n x n)
+function solveSPD(A: Float64Array, b: Float64Array, n: number) {
+    const Lm = new Float64Array(n * n)
+    for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+        let s = A[i * n + j]
+        for (let k = 0; k < j; k++) s -= Lm[i * n + k] * Lm[j * n + k]
+        Lm[i * n + j] = i === j ? Math.sqrt(Math.max(s, 1e-12)) : s / Lm[j * n + j]
+    }
+    const y = new Float64Array(n), x = new Float64Array(n)
+    for (let i = 0; i < n; i++) { let s = b[i]; for (let k = 0; k < i; k++) s -= Lm[i * n + k] * y[k]; y[i] = s / Lm[i * n + i] }
+    for (let i = n - 1; i >= 0; i--) { let s = y[i]; for (let k = i + 1; k < n; k++) s -= Lm[k * n + i] * x[k]; x[i] = s / Lm[i * n + i] }
+    return x
 }

@@ -20,7 +20,7 @@ pre{background:light-dark(#fff,#111b20);border:1px solid var(--line);border-radi
 <p>Runs the fp16 ONNX models (model set r2: fused MultiHeadAttention and GroupNorm) with onnxruntime-web and compares against fp32 references (same noise). On this host nothing is cached: models download on every visit.</p>
 <div class="kv" id="info"></div>
 <div class="row">
-  <button id="bn">Test normals</button><button id="ba">Test appearance</button><button id="bd">Test depth</button><button id="bk">Tiny decoder</button><button id="bt">Timing at 768</button><button id="br">Release GPU</button><button id="bc">Copy results</button>
+  <button id="bn">Test normals</button><button id="ba">Test appearance</button><button id="bd">Test depth</button><button id="bl">Test lighting</button><button id="bk">Tiny decoder</button><button id="bt">Timing at 768</button><button id="br">Release GPU</button><button id="bc">Copy results</button>
 </div>
 <div id="status">Idle.</div><div class="bar"><i id="pb"></i></div>
 <pre id="log"></pre>
@@ -33,7 +33,7 @@ ort.env.wasm.wasmPaths = new URL('../ort/', location.href).href
 ort.env.logLevel = 'warning'
 const $ = id => document.getElementById(id)
 const MODELS = new URL('../models/v1.1-fp16-r2.json', location.href).href
-const CASES = {normals: [['livingroom.jpg', 768, 'data/r2']], appearance: [['livingroom.jpg', 768, 'data/r2']], depth: [['livingroom.jpg', 768, 'data/r2']]}
+const CASES = {normals: [['livingroom.jpg', 768, 'data/r2']], appearance: [['livingroom.jpg', 768, 'data/r2']], depth: [['livingroom.jpg', 768, 'data/r2']], lighting: [['livingroom.jpg', 768, 'data/r2']]}
 const results = []; const log = o => { results.push(o); $('log').textContent = results.map(r => JSON.stringify(r)).join('\n') }
 const status = (s, f) => { $('status').textContent = s; if (f != null) $('pb').style.width = (100 * f).toFixed(1) + '%' }
 const mg = new MarigoldWeb({ort, models: MODELS})
@@ -61,6 +61,7 @@ async function pixels(url) {
 function compare(task, r, ref) {
   const n = r.width * r.height, rng = task === 'normals' ? 2 : 1, out = {}, RC = task === 'depth' ? 1 : 3
   const parts = task === 'appearance' ? [['albedo', r.maps.albedo, 0, null], ['roughness', r.maps.roughness, 1, 0], ['metallic', r.maps.metallic, 1, 1]]
+    : task === 'lighting' ? [['albedo', r.maps.albedo, 0, null], ['shading', r.maps.shading, 1, null], ['residual', r.maps.residual, 2, null]]
     : task === 'depth' ? [['depth', r.maps.depth, 0, 0]] : [['normals', r.maps.normals, 0, null]]
   for (const [nm, arr, ti, ch] of parts) {
     let mse = 0, mx = 0, cnt = 0, nan = 0
@@ -123,6 +124,7 @@ async function timing() {
 $('bn').onclick = () => guard(() => test('normals'))
 $('ba').onclick = () => guard(() => test('appearance'))
 $('bd').onclick = () => guard(() => test('depth'))
+$('bl').onclick = () => guard(() => test('lighting'))
 $('bk').onclick = () => { decoder = decoder === 'tiny' ? 'full' : 'tiny'; $('bk').textContent = decoder === 'tiny' ? 'Full decoder' : 'Tiny decoder'; status('Decoder: ' + decoder) }
 $('bt').onclick = () => guard(timing)
 $('br').onclick = () => guard(async () => { await mg.dispose(); status('GPU memory released.', 0) })
